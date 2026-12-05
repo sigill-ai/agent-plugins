@@ -644,15 +644,23 @@ func (r *recorder) commitSealed(ctx context.Context, run *state.Run, env map[str
 	return r.advance(run, p, evidence.SignatureSha256(res.Signature))
 }
 
-// sealWithRetry retries only a request refused BEFORE processing (throttling), as the same
-// pending event, within the hook deadline. Anything else — including an ambiguous timeout —
-// is returned and stops the run (common rules §6.3: never skip an event and continue).
+// sealWithRetry repeats, as the same pending event and within the hook deadline, a request refused BEFORE
+// processing (throttling) and — because every seal carries the artifact's idempotency key (common rules §6.2) —
+// an ambiguous one (no answer, a timeout, a 5xx, still sealing): a repeat gets the seal that was recorded, never
+// a second one. Anything else, or running out of time, stops the run (§6.3: never skip an event and continue).
 func (r *recorder) sealWithRetry(ctx context.Context, hash, contentType, cert string, objs []evidence.Object, stamp, qualified bool) (*sigill.SealResult, error) {
-	for {
-		res, err := r.be.SignHashes(ctx, hash, contentType, cert, objs, stamp, qualified)
+	key := "sigill-agent:" + hash
+	for ambiguous := 0; ; {
+		res, err := r.be.SignHashes(ctx, hash, contentType, cert, objs, stamp, qualified, key)
 		var re *sigill.RetryableError
 		if !errors.As(err, &re) {
 			return res, err
+		}
+		if re.Ambiguous {
+			if ambiguous == maxAmbiguousRepeats {
+				return nil, err
+			}
+			ambiguous++
 		}
 		wait := re.After + time.Duration(rand.IntN(500))*time.Millisecond
 		if time.Until(deadlineOf(ctx)) < wait+2*time.Second {
@@ -665,6 +673,9 @@ func (r *recorder) sealWithRetry(ctx context.Context, hash, contentType, cert st
 		}
 	}
 }
+
+// maxAmbiguousRepeats bounds the repeats of a seal whose outcome was unknown, as the SDKs do (≤ 5 attempts).
+var maxAmbiguousRepeats = 4
 
 // advance moves the chain head past a stored artifact (step 4).
 func (r *recorder) advance(run *state.Run, p state.Pending, sig string) error {

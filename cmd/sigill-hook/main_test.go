@@ -35,9 +35,12 @@ type fakeSigill struct {
 	noStamp   bool // answer timestamp requests with a B-B seal (no sigTst)
 	failAfter int  // fail every seal request after this many (0 = never)
 	delay     time.Duration
-	// failAt fails the n-th seal request (1-based): "503" refuses it, "nosig" answers 200 without a usable
-	// signature (an ambiguous outcome: the server may have signed).
+	// failAt fails the n-th seal request (1-based): "refuse" refuses it (422), "nosig" answers 200 without a usable
+	// signature (an ambiguous outcome: the server may have signed), "503once" answers 503 without sealing, "lost"
+	// seals and records it under the request's Idempotency-Key but answers 503 (the answer was lost).
 	failAt map[int]string
+	issued map[string][]byte // Idempotency-Key → the answer the seal got; a repeat is answered with it
+	keys   []string
 }
 
 func (f *fakeSigill) handler(w http.ResponseWriter, r *http.Request) {
@@ -64,16 +67,28 @@ func (f *fakeSigill) handler(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var req map[string]any
 	_ = json.Unmarshal(raw, &req)
+	key := r.Header.Get("Idempotency-Key")
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
+	f.keys = append(f.keys, key)
 	f.certs = append(f.certs, fmt.Sprint(req["certificateId"]))
 	n := len(f.requests)
 	fail := f.failAfter > 0 && n > f.failAfter
 	noStamp := f.noStamp
 	mode := f.failAt[n]
+	replay, replayed := f.issued[key]
 	f.mu.Unlock()
-	if fail || mode == "503" {
+	if replayed && key != "" {
+		w.Write(replay)
+		return
+	}
+	if fail || mode == "503once" {
+		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(503)
+		return
+	}
+	if mode == "refuse" {
+		w.WriteHeader(422)
 		return
 	}
 	if mode == "nosig" {
@@ -91,10 +106,23 @@ func (f *fakeSigill) handler(w http.ResponseWriter, r *http.Request) {
 		entry["header"] = map[string]any{"etsiU": []string{base64.RawURLEncoding.EncodeToString(comp)}}
 		format = "jades-b-t"
 	}
-	json.NewEncoder(w).Encode(map[string]any{
+	answer, _ := json.Marshal(map[string]any{
 		"signature":   map[string]any{"signatures": []any{entry}},
 		"operationId": evidence.NewUUID(), "format": format,
 	})
+	if key != "" {
+		f.mu.Lock()
+		if f.issued == nil {
+			f.issued = map[string][]byte{}
+		}
+		f.issued[key] = answer
+		f.mu.Unlock()
+	}
+	if mode == "lost" {
+		w.WriteHeader(503)
+		return
+	}
+	w.Write(answer)
 }
 
 func newRec(t *testing.T, url string, mod func(*config)) *recorder {
