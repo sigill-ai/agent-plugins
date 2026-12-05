@@ -656,13 +656,16 @@ func (r *recorder) sealWithRetry(ctx context.Context, hash, contentType, cert st
 		if !errors.As(err, &re) {
 			return res, err
 		}
+		wait := re.After
 		if re.Ambiguous {
 			if ambiguous == maxAmbiguousRepeats {
 				return nil, err
 			}
+			// Back off (1, 2, 4, 8 s): a slow seal answers "still sealing" until it is recorded.
+			wait = max(wait, time.Second<<ambiguous)
 			ambiguous++
 		}
-		wait := re.After + time.Duration(rand.IntN(500))*time.Millisecond
+		wait += time.Duration(rand.IntN(500)) * time.Millisecond
 		if time.Until(deadlineOf(ctx)) < wait+2*time.Second {
 			return nil, err
 		}
