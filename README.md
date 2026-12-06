@@ -238,6 +238,10 @@ and verify it at [sigill.ai/verify-run](https://sigill.ai/verify-run).
 - A sub-agent is bound to its own run only when the pairing is unambiguous. If Claude Code later reports a
   different sub-agent for that call, a signed `checkpoint` records the contradiction, no further
   sub-agent of the session is bound, and the run closes `aborted` with that detail.
+- Every seal carries an idempotency key (`sigill-agent:` + the envelope's SHA-256). A seal whose answer was
+  lost — no answer, a timeout, 408, 5xx, or still being sealed — is repeated with the same key up to 4 times
+  (waiting 1, 2, 4, 8 s) within the hook's time; a repeat gets the seal that was recorded, never a second one.
+  Meanwhile the tool waits, under `SIGILL_FAIL_CLOSED=1` up to about 50 s before it is blocked.
 - If a step's seal fails or comes back without a valid timestamp, the run stops: nothing more is sealed
   into it, and its close is never reported as `completed`.
 - Session end never waits for the signing lock: it writes its own close request, bound to the run that was

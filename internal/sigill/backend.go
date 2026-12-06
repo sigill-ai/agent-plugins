@@ -21,7 +21,9 @@ import (
 type Backend interface {
 	PlatformCertificate(ctx context.Context) (string, error)
 	// qualified asks for a qualified (eIDAS) timestamp; it only applies when timestamp is true.
-	SignHashes(ctx context.Context, envelopeHashHex, contentType, certificateID string, objects []evidence.Object, timestamp, qualified bool) (*SealResult, error)
+	// key is the artifact's idempotency key (common rules §6.2): with one, a lost answer may be repeated with the
+	// same key and arguments and gets the seal that was recorded, never a second one.
+	SignHashes(ctx context.Context, envelopeHashHex, contentType, certificateID string, objects []evidence.Object, timestamp, qualified bool, key string) (*SealResult, error)
 	IndexBatch(ctx context.Context, items []IndexItem) ([]IndexOutcome, error)
 }
 
@@ -46,9 +48,29 @@ type IndexOutcome struct {
 type RetryableError struct {
 	Err   error
 	After time.Duration
+	// Ambiguous: the outcome was unknown and the request carried an idempotency key (see keyed).
+	Ambiguous bool
 }
 
 func (e *RetryableError) Error() string { return e.Err.Error() }
+
+// AmbiguousError: the outcome is unknown (no answer, a timeout, a 5xx, or the same keyed request still sealing).
+// Repeating it is safe only for a seal sent with an idempotency key; SignHashes turns it into a RetryableError then.
+type AmbiguousError struct {
+	Err   error
+	After time.Duration
+}
+
+func (e *AmbiguousError) Error() string { return e.Err.Error() }
+
+// keyed: an ambiguous outcome of a keyed seal may be repeated (common rules §6.2); anything else is returned as is.
+func keyed(err error, key string) error {
+	var amb *AmbiguousError
+	if key != "" && errors.As(err, &amb) {
+		return &RetryableError{Err: amb.Err, After: amb.After, Ambiguous: true}
+	}
+	return err
+}
 
 // AuthError: the credential was refused; the user must reconnect.
 // QuotaError: the organisation's monthly agent evidence pool is used up. Nothing was sealed; recording
@@ -138,7 +160,7 @@ func (m *MCPClient) call(ctx context.Context, tool string, args any, out any) er
 	req.Header.Set("User-Agent", "sigill-claude-code/"+Version)
 	resp, err := m.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s request failed: %w", tool, err)
+		return &AmbiguousError{Err: fmt.Errorf("%s request failed: %w", tool, err), After: time.Second}
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -147,6 +169,8 @@ func (m *MCPClient) call(ctx context.Context, tool string, args any, out any) er
 		return &AuthError{fmt.Errorf("Sigill refused the connection (%d) — sign in again", resp.StatusCode)}
 	case resp.StatusCode == 429:
 		return &RetryableError{Err: fmt.Errorf("%s throttled", tool), After: retryAfter(resp.Header)}
+	case resp.StatusCode == 408 || resp.StatusCode >= 500:
+		return &AmbiguousError{Err: fmt.Errorf("%s failed (%d)", tool, resp.StatusCode), After: retryAfter(resp.Header)}
 	case resp.StatusCode != 200:
 		return fmt.Errorf("%s failed (%d)", tool, resp.StatusCode)
 	}
@@ -183,9 +207,12 @@ func (m *MCPClient) call(ctx context.Context, tool string, args any, out any) er
 			return &QuotaError{ResetsAt: se.ResetsAt}
 		}
 		// Only throttling is a proven "not processed" outcome.
+		after := time.Duration(max(se.RetryAfterSeconds, 1)) * time.Second
 		if se.Error == "rate_limited" || se.Status == 429 {
-			after := time.Duration(max(se.RetryAfterSeconds, 1)) * time.Second
 			return &RetryableError{Err: fmt.Errorf("%s: %s", tool, msg), After: after}
+		}
+		if se.Retryable { // the outcome is unknown, or nothing was done yet: repeatable with an idempotency key only
+			return &AmbiguousError{Err: fmt.Errorf("%s: %s", tool, msg), After: after}
 		}
 		return fmt.Errorf("%s: %s", tool, msg)
 	}
@@ -210,7 +237,7 @@ func (m *MCPClient) PlatformCertificate(ctx context.Context) (string, error) {
 	return "", errors.New("no active Sigill Platform Seal is available")
 }
 
-func (m *MCPClient) SignHashes(ctx context.Context, envelopeHashHex, contentType, certificateID string, objects []evidence.Object, timestamp, qualified bool) (*SealResult, error) {
+func (m *MCPClient) SignHashes(ctx context.Context, envelopeHashHex, contentType, certificateID string, objects []evidence.Object, timestamp, qualified bool, key string) (*SealResult, error) {
 	objs := make([]map[string]string, 0, len(objects))
 	for _, o := range objects {
 		objs = append(objs, map[string]string{"uri": o.URI, "hash_hex": o.SHA256, "content_type": o.ContentType})
@@ -223,9 +250,12 @@ func (m *MCPClient) SignHashes(ctx context.Context, envelopeHashHex, contentType
 	if qualified && timestamp {
 		args["qualified"] = true
 	}
+	if key != "" {
+		args["idempotency_key"] = key
+	}
 	err := m.call(ctx, "sigill_seal_agent_artifact", args, &r)
 	if err != nil {
-		return nil, err
+		return nil, keyed(err, key)
 	}
 	if len(r.Signature) == 0 {
 		return nil, errors.New("seal response carried no signature")

@@ -40,7 +40,7 @@ type signObject struct {
 
 // SignHashes seals an envelope digest plus its object digests (POST /seal/sign-hashes).
 // No label is sent: operation labels derived from event types are not allowed (common rules §6.5).
-func (c *Client) SignHashes(ctx context.Context, envelopeHashHex, envelopeContentType, certificateID string, objects []evidence.Object, timestamp, qualified bool) (*SealResult, error) {
+func (c *Client) SignHashes(ctx context.Context, envelopeHashHex, envelopeContentType, certificateID string, objects []evidence.Object, timestamp, qualified bool, key string) (*SealResult, error) {
 	objs := make([]signObject, 0, len(objects))
 	for _, o := range objects {
 		objs = append(objs, signObject{URI: o.URI, HashHex: o.SHA256, ContentType: o.ContentType})
@@ -63,14 +63,20 @@ func (c *Client) SignHashes(ctx context.Context, envelopeHashHex, envelopeConten
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "sigill-claude-code/"+Version)
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("seal request failed: %w", err)
+		return nil, keyed(&AmbiguousError{Err: fmt.Errorf("seal request failed: %w", err), After: time.Second}, key)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode == 429 { // throttled before processing: the same request may be sent again
 		return nil, &RetryableError{Err: fmt.Errorf("seal throttled"), After: retryAfter(resp.Header)}
+	}
+	if resp.StatusCode == 408 || resp.StatusCode >= 500 || (resp.StatusCode == 409 && bytes.Contains(data, []byte(`"idempotency_in_progress"`))) {
+		return nil, keyed(&AmbiguousError{Err: fmt.Errorf("seal failed (%d)", resp.StatusCode), After: retryAfter(resp.Header)}, key)
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return nil, &AuthError{fmt.Errorf("Sigill refused the API key (%d)", resp.StatusCode)}

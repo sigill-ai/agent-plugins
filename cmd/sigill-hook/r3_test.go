@@ -75,13 +75,13 @@ func finalizeLocked(t *testing.T, rec *recorder, sid string) error {
 // R3-1: when the parent's delegation_result cannot be sealed (refused, or an ambiguous answer), the parent
 // is stopped: no later hook, SessionEnd or finalizer seals anything more on it — no run_end either.
 func TestFailedResult_StopsTheParent_NothingMoreIsSealed(t *testing.T) {
-	for _, mode := range []string{"503", "nosig"} {
+	for _, mode := range []string{"refuse", "nosig"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := &fakeSigill{}
 			srv := httptest.NewServer(http.HandlerFunc(fake.handler))
 			defer srv.Close()
 			rec := newRec(t, srv.URL, nil)
-			sid := "f1000000-0000-4000-8000-00000000000" + map[string]string{"503": "1", "nosig": "2"}[mode]
+			sid := "f1000000-0000-4000-8000-00000000000" + map[string]string{"refuse": "1", "nosig": "2"}[mode]
 			mustHook(t, rec, input{SessionID: sid, HookEventName: "SessionStart", Source: "startup", Cwd: t.TempDir()})
 			mustHook(t, rec, agentCall(sid, "t1", "researcher", ""))
 			mustHook(t, rec, input{SessionID: sid, HookEventName: "SubagentStart", AgentID: "a1", AgentType: "researcher"})
@@ -118,7 +118,7 @@ func TestFailedResultDuringFinalize_StopsTheParent(t *testing.T) {
 	mustHook(t, rec, agentCall(sid, "t2", "researcher", "a1"))
 	mustHook(t, rec, input{SessionID: sid, HookEventName: "SubagentStart", AgentID: "a2", AgentType: "researcher"})
 	// finalize: grandchild run_end (1), planner's result (2), planner run_end (3), main's result (4) → refused.
-	fake.failNext(4, "503")
+	fake.failNext(4, "refuse")
 	if err := finalizeLocked(t, rec, sid); err == nil {
 		t.Fatal("finalize must report the failed result")
 	}
@@ -152,7 +152,7 @@ func TestFailedGrandchildResult_StopsOnlyThatChild(t *testing.T) {
 	mustHook(t, rec, input{SessionID: sid, HookEventName: "SubagentStart", AgentID: "a1", AgentType: "planner"})
 	mustHook(t, rec, agentCall(sid, "t2", "researcher", "a1"))
 	mustHook(t, rec, input{SessionID: sid, HookEventName: "SubagentStart", AgentID: "a2", AgentType: "researcher"})
-	fake.failNext(2, "503") // grandchild run_end (1), planner's result (2) → refused
+	fake.failNext(2, "refuse") // grandchild run_end (1), planner's result (2) → refused
 	if err := finalizeLocked(t, rec, sid); err != nil {
 		t.Fatal(err)
 	}
