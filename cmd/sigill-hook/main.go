@@ -92,7 +92,7 @@ func loadConfig() config {
 	}
 	c := config{
 		APIURL:        envOr("SIGILL_API_URL", "https://api.sigill.ai"),
-		SystemKey:     strings.TrimSpace(os.Getenv("SIGILL_KEY")),
+		SystemKey:     os.Getenv("SIGILL_KEY"),
 		APIKey:        os.Getenv("SIGILL_API_KEY"),
 		CertificateID: os.Getenv("SIGILL_CERTIFICATE_ID"),
 		AgentID:       envOr("SIGILL_AGENT_ID", host.DefaultAgentID),
@@ -1383,7 +1383,7 @@ func cmdIndex(args []string) int {
 // expired or revoked sign-in never silently switches to a key, and vice versa.
 func newBackend(ctx context.Context, cfg config) (sigill.Backend, string, error) {
 	if cfg.SystemKey != "" || sigill.IsSystemKey(cfg.APIKey) { // also when it was put in the old variable
-		c, account, err := sigill.NewSystem(cfg.APIURL, firstOf(cfg.SystemKey, strings.TrimSpace(cfg.APIKey)), cfg.DataDir)
+		c, account, err := sigill.NewSystem(cfg.APIURL, strings.TrimSpace(firstOf(cfg.SystemKey, cfg.APIKey)), cfg.DataDir)
 		if err != nil {
 			return nil, "", err
 		}
