@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ type Client struct {
 	BaseURL string
 	APIKey  string
 	HTTP    *http.Client
+	system  *systemAccess // signed in with a system's own key instead of APIKey
 }
 
 func New(baseURL, apiKey string) *Client {
@@ -60,13 +62,16 @@ func (c *Client) SignHashes(ctx context.Context, envelopeHashHex, envelopeConten
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "sigill-claude-code/"+Version)
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.send(req)
+	var before *RetryableError
+	var refusal *AuthError
+	if errors.As(err, &before) || errors.As(err, &refusal) { // no access: the seal was never asked for
+		return nil, err
+	}
 	if err != nil {
 		return nil, keyed(&AmbiguousError{Err: fmt.Errorf("seal request failed: %w", err), After: time.Second}, key)
 	}
@@ -79,7 +84,7 @@ func (c *Client) SignHashes(ctx context.Context, envelopeHashHex, envelopeConten
 		return nil, keyed(&AmbiguousError{Err: fmt.Errorf("seal failed (%d)", resp.StatusCode), After: retryAfter(resp.Header)}, key)
 	}
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, &AuthError{fmt.Errorf("Sigill refused the API key (%d)", resp.StatusCode)}
+		return nil, &AuthError{fmt.Errorf("Sigill refused the key (%d)", resp.StatusCode)}
 	}
 	if resp.StatusCode == 402 {
 		var p struct {
@@ -110,10 +115,8 @@ func (c *Client) Index(ctx context.Context, envelope, signature json.RawMessage,
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "sigill-claude-code/"+Version)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return fmt.Errorf("index request failed: %w", err)
 	}
@@ -152,9 +155,7 @@ func (c *Client) PlatformCertificate(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	req.Header.Set("User-Agent", "sigill-claude-code/"+Version)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return "", fmt.Errorf("certificate lookup failed: %w", err)
 	}
