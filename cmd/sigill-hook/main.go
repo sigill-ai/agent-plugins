@@ -1284,7 +1284,7 @@ func cmdStatus() int {
 	if cfg.SystemKey != "" || sigill.IsSystemKey(cfg.APIKey) {
 		fmt.Println("auth: this system's own key (SIGILL_KEY) — Sigill sign-in is not used while a key is set")
 	} else if cfg.APIKey != "" {
-		fmt.Println("auth: API key (SIGILL_API_KEY) — Sigill sign-in is not used while a key is set")
+		fmt.Println("auth: API key (SIGILL_API_KEY) — Sigill sign-in is not used while a key is set. API keys stop after 31 January 2027: use SIGILL_KEY instead")
 	} else {
 		m := auth.New(cfg.DataDir)
 		cred, _ := m.Current()
