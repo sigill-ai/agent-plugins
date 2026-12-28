@@ -173,9 +173,11 @@ The certificate is fixed when a run starts, so every step of a run has one signe
 
 ### Headless CI
 
-Where no browser is available (`claude -p` in a pipeline), set `SIGILL_API_KEY` to an API key
-of your organisation. While a key is set the plugin uses it exclusively; it never falls back
-from a sign-in to a key or the other way round.
+Where no browser is available (`claude -p` in a pipeline), an owner connects the pipeline as a system
+under Connections in Sigill, allows it to **record agent runs**, and puts its key in `SIGILL_KEY`. The key
+is never sent: the plugin signs a short request with it and gets 15 minutes of access, kept in its private
+data directory. An API key in `SIGILL_API_KEY` works as before. While a key is set the plugin uses it
+exclusively; it never falls back from a sign-in to a key or the other way round.
 
 ## Your Evidence store
 

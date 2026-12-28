@@ -91,7 +91,7 @@ func loadConfig() config {
 	}
 	c := config{
 		APIURL:        envOr("SIGILL_API_URL", "https://api.sigill.ai"),
-		APIKey:        os.Getenv("SIGILL_API_KEY"),
+		APIKey:        strings.TrimSpace(envOr("SIGILL_KEY", os.Getenv("SIGILL_API_KEY"))),
 		CertificateID: os.Getenv("SIGILL_CERTIFICATE_ID"),
 		AgentID:       envOr("SIGILL_AGENT_ID", host.DefaultAgentID),
 		DataDir:       data,
@@ -1272,7 +1272,9 @@ func runBundle(store state.Store, run *state.Run) map[string]any {
 func cmdStatus() int {
 	cfg := loadConfig()
 	fmt.Printf("sigill-hook %s\napi: %s\n", sigill.Version, cfg.APIURL)
-	if cfg.APIKey != "" {
+	if sigill.IsSystemKey(cfg.APIKey) {
+		fmt.Println("auth: this system's own key (SIGILL_KEY) — Sigill sign-in is not used while a key is set")
+	} else if cfg.APIKey != "" {
 		fmt.Println("auth: API key (SIGILL_API_KEY) — Sigill sign-in is not used while a key is set")
 	} else {
 		m := auth.New(cfg.DataDir)
@@ -1367,10 +1369,17 @@ func cmdIndex(args []string) int {
 	return 0
 }
 
-// newBackend picks the transport. The mode is explicit and never falls back: an API key in
-// SIGILL_API_KEY selects REST (headless CI); otherwise Sigill sign-in (OAuth) over MCP. An
+// newBackend picks the transport. The mode is explicit and never falls back: a system's own key in
+// SIGILL_KEY, or an API key in SIGILL_API_KEY, selects REST (headless CI); otherwise Sigill sign-in (OAuth) over MCP. An
 // expired or revoked sign-in never silently switches to a key, and vice versa.
 func newBackend(ctx context.Context, cfg config) (sigill.Backend, string, error) {
+	if sigill.IsSystemKey(cfg.APIKey) {
+		c, account, err := sigill.NewSystem(cfg.APIURL, cfg.APIKey, cfg.DataDir)
+		if err != nil {
+			return nil, "", err
+		}
+		return c, account, nil
+	}
 	if cfg.APIKey != "" {
 		sum := sha256.Sum256([]byte(cfg.APIKey))
 		return sigill.New(cfg.APIURL, cfg.APIKey), "apikey|" + strings.TrimRight(cfg.APIURL, "/") + "|" + hex.EncodeToString(sum[:8]), nil
@@ -1400,7 +1409,7 @@ func connectHint(store state.Store, err error) {
 func cmdConnect(args []string) int {
 	cfg := loadConfig()
 	if cfg.APIKey != "" {
-		fmt.Fprintln(os.Stderr, "SIGILL_API_KEY is set, so the plugin uses the API key. Unset it to use Sigill sign-in.")
+		fmt.Fprintln(os.Stderr, "SIGILL_KEY or SIGILL_API_KEY is set, so the plugin uses that key. Unset it to use Sigill sign-in.")
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
