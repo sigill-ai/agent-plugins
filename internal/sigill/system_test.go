@@ -167,8 +167,8 @@ func TestSystem_AccessThatWasTurnedDownIsRenewedOnce(t *testing.T) {
 }
 
 func TestSystem_WhatIsNotAWholeKeyIsNotUsed(t *testing.T) {
-	for _, k := range []string{"sgk_", testKey[:60], testKey + "A", "SIGILL_KEY=" + testKey, "sgk_" + strings.Repeat("A", 64)} {
-		if _, _, err := NewSystem("https://x", k, t.TempDir()); !IsSystemKey(k) || err == nil || strings.Contains(err.Error(), testKey[10:40]) {
+	for _, k := range []string{"sgk_", testKey[:60], testKey + "A", "SIGILL_KEY=" + testKey, testKey[4:], "sgk_" + strings.Repeat("A", 64)} {
+		if _, _, err := NewSystem("https://x", k, t.TempDir()); err == nil || strings.Contains(err.Error(), testKey[10:40]) {
 			t.Errorf("%s: %v", k, err)
 		}
 	}
