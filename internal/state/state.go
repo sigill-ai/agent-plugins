@@ -645,6 +645,15 @@ func (s Store) AppendLog(line string) {
 	if s.ensureRoot() != nil {
 		return
 	}
+	// Hooks run at the same time: without the lock, one could trim away what another just wrote.
+	lock, err := os.OpenFile(filepath.Join(s.Dir, ".log.lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	defer lock.Close() // releases it
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
+		return
+	}
 	f, err := os.OpenFile(filepath.Join(s.Dir, "sigill-hook.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
@@ -668,7 +677,7 @@ func (s Store) trimLog() {
 	}
 	defer f.Close()
 	if _, err := f.Seek(-keepLog, io.SeekEnd); err != nil {
-		return // another hook just trimmed it
+		return
 	}
 	tail, err := io.ReadAll(io.LimitReader(f, 2*keepLog))
 	if err != nil {

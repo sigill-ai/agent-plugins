@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -30,5 +31,25 @@ func TestAppendLog_KeepsTheEndWhenItGrowsTooLong(t *testing.T) {
 	s.AppendLog("one more")
 	if again, _ := os.ReadFile(p); len(again) != len(got)+len("one more\n") {
 		t.Fatalf("a short log was trimmed: %d", len(again))
+	}
+}
+
+// Hooks write at the same time, also while the log is being trimmed: no new line is lost.
+func TestAppendLog_LosesNoNewLineWhileTrimming(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	p := filepath.Join(s.Dir, "sigill-hook.log")
+	for round := 0; round < 20; round++ {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("old\n"), maxLog/4+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() { defer wg.Done(); s.AppendLog("new") }()
+		}
+		wg.Wait()
+		if got, _ := os.ReadFile(p); bytes.Count(got, []byte("new\n")) != 8 || len(got) > 2*keepLog {
+			t.Fatalf("round %d: %d of 8 lines, %d bytes", round, bytes.Count(got, []byte("new\n")), len(got))
+		}
 	}
 }
