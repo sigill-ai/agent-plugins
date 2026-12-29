@@ -225,7 +225,10 @@ func runHook() int {
 	// Credentials are resolved BEFORE the session lock (lock order: credential, then session).
 	be, account, err := newBackend(ctx, cfg)
 	if err != nil {
-		logf(store, "not recording (event %s): %v", in.HookEventName, err)
+		// Every hook of the session ends here until the user signs in: say it once per session, then hourly.
+		if in.HookEventName == "SessionStart" || store.Once("not-recording", time.Hour) {
+			logf(store, "session %s event %s: not recording: %v", state.SessionKey(in.SessionID), in.HookEventName, err)
+		}
 		if in.HookEventName == "SessionStart" {
 			connectHint(store, err)
 		}

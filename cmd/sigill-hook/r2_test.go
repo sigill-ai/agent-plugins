@@ -31,6 +31,21 @@ func runHookWith(t *testing.T, env map[string]string, e input) int {
 	return runHook()
 }
 
+// Not signed in: every hook of the session ends there, and the log says so once, not once per hook.
+func TestNotSignedIn_IsLoggedOncePerSession(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{"CLAUDE_PLUGIN_DATA": dir, "SIGILL_API_URL": "http://127.0.0.1:1", "SIGILL_API_KEY": "", "SIGILL_KEY": "sgk_broken"}
+	runHookWith(t, env, input{SessionID: "s1", HookEventName: "SessionStart", Source: "startup"})
+	for i := 0; i < 5; i++ {
+		runHookWith(t, env, input{SessionID: "s1", HookEventName: "PostToolUse", ToolName: "Bash"})
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "sigill-hook.log"))
+	// One at the start, and the first of the hour.
+	if n := strings.Count(string(log), "not recording"); n != 2 {
+		t.Fatalf("%d lines:\n%s", n, log)
+	}
+}
+
 // R2-4: SessionEnd makes the close intent durable without any credential or network work, so a slow
 // refresh or keychain can never lose it; the finalizer is spawned to do the rest.
 func TestSessionEnd_RecordsCloseIntentWithoutCredentialWork(t *testing.T) {
