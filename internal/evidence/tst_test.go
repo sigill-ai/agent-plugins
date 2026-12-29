@@ -148,3 +148,61 @@ func TestTimestamp_InvalidTSTInfoValuesFail(t *testing.T) {
 		}
 	}
 }
+
+// A policy may have an arc of any size, such as 2.25.<UUID>; one that is cut off or not minimal is refused.
+func TestTimestamp_PolicyOfAnySize(t *testing.T) {
+	token := evidencetest.ForSignature(sig)
+	for name, c := range map[string]struct {
+		oid string
+		ok  bool
+	}{
+		"128-bit arc": {"\x69\x83\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f", true},
+		"32-bit arc":  {"\x2a\x8f\xff\xff\xff\x7f", true},
+		"cut off":     {"\x2a\x83", false},
+		"not minimal": {"\x2a\x80\x03", false},
+		"empty":       {"", false},
+	} {
+		got := CheckSignatureTimestamp(sealWith(sig, withPolicy(t, token, []byte(c.oid))))
+		if (got == nil) != c.ok {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// withPolicy puts another policy (content octets) in the token's TSTInfo and corrects the lengths around it.
+func withPolicy(t *testing.T, token, oid []byte) []byte {
+	t.Helper()
+	old := []byte{0x06, 0x02, 0x2a, 0x03} // 1.2.3, evidencetest's policy
+	if bytes.Count(token, old) != 1 {
+		t.Fatal("the fixture's policy was not found once")
+	}
+	var walk func(b []byte) []byte
+	walk = func(b []byte) []byte {
+		var out []byte
+		for len(b) > 0 {
+			v, rest, err := readTLV(b, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, content := b[:len(b)-len(rest)], v.content
+			if bytes.Equal(whole, old) {
+				content = oid
+			} else if bytes.Contains(whole, old) {
+				content = walk(content) // containers, and the OCTET STRING around the TSTInfo
+			}
+			out = append(out, whole[0])
+			if n := len(content); n < 0x80 {
+				out = append(out, byte(n))
+			} else {
+				out = append(out, 0x82, byte(n>>8), byte(n))
+				if n < 0x100 {
+					out = append(out[:len(out)-3], 0x81, byte(n))
+				}
+			}
+			out = append(out, content...)
+			b = rest
+		}
+		return out
+	}
+	return walk(token)
+}

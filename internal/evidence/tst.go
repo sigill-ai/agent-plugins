@@ -178,7 +178,7 @@ func tokenImprint(token []byte) (func() hash.Hash, []byte, error) {
 	if tst.Version != 1 {
 		return nil, nil, fmt.Errorf("the TSTInfo version is %d, not 1", tst.Version)
 	}
-	if len(tst.Policy) < 2 {
+	if !validOID(tst.Policy) {
 		return nil, nil, errors.New("the TSTInfo's policy is not a valid OID")
 	}
 	if tst.SerialNumber == nil {
@@ -209,11 +209,11 @@ func tokenImprint(token []byte) (func() hash.Hash, []byte, error) {
 
 // TSTInfo ::= SEQUENCE { version INTEGER { v1(1) }, policy TSAPolicyId, messageImprint MessageImprint,
 // serialNumber INTEGER, genTime GeneralizedTime, accuracy, ordering, nonce, tsa, extensions (all optional) }.
-// encoding/asn1 rejects empty or non-minimal INTEGERs, malformed OIDs and constructed OCTET STRINGs; the
+// encoding/asn1 rejects empty or non-minimal INTEGERs and constructed OCTET STRINGs; the
 // optional trailing fields are not interpreted here.
 type tstInfo struct {
 	Version        int
-	Policy         asn1.ObjectIdentifier
+	Policy         asn1.RawValue // validated by validOID: encoding/asn1 refuses arcs above 31 bits, which are valid (2.25.<UUID>)
 	MessageImprint struct {
 		HashAlgorithm pkix.AlgorithmIdentifier
 		HashedMessage []byte
@@ -227,6 +227,20 @@ var (
 	asn1OIDSHA384 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
 	asn1OIDSHA512 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
 )
+
+// validOID: a primitive OBJECT IDENTIFIER whose arcs are complete and minimally encoded, of any size (X.690 §8.19).
+func validOID(v asn1.RawValue) bool {
+	b := v.Bytes
+	if v.Class != asn1.ClassUniversal || v.Tag != asn1.TagOID || v.IsCompound || len(b) == 0 || b[len(b)-1]&0x80 != 0 {
+		return false
+	}
+	for i, c := range b {
+		if c == 0x80 && (i == 0 || b[i-1]&0x80 == 0) {
+			return false // an arc starting with a zero octet
+		}
+	}
+	return true
+}
 
 // validGenTime: RFC 3161 §2.4.2 genTime — YYYYMMDDhhmmss[.s+]Z in UTC, a valid calendar time, fractional
 // seconds without trailing zeros (and no lone "."), no other characters.

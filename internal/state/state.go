@@ -16,6 +16,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -644,6 +645,15 @@ func (s Store) AppendLog(line string) {
 	if s.ensureRoot() != nil {
 		return
 	}
+	// Hooks run at the same time: without the lock, one could trim away what another just wrote.
+	lock, err := os.OpenFile(filepath.Join(s.Dir, ".log.lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	defer lock.Close() // releases it
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
+		return
+	}
 	f, err := os.OpenFile(filepath.Join(s.Dir, "sigill-hook.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
@@ -651,7 +661,32 @@ func (s Store) AppendLog(line string) {
 	defer f.Close()
 	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
 		fmt.Fprintln(f, line)
+		if fi.Size() > maxLog {
+			s.trimLog()
+		}
 	}
+}
+
+// The log is for looking into a recent problem: past maxLog only its last keepLog bytes are kept.
+const maxLog, keepLog = 5 << 20, 1 << 20
+
+func (s Store) trimLog() {
+	f, err := os.OpenFile(filepath.Join(s.Dir, "sigill-hook.log"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err := f.Seek(-keepLog, io.SeekEnd); err != nil {
+		return
+	}
+	tail, err := io.ReadAll(io.LimitReader(f, 2*keepLog))
+	if err != nil {
+		return
+	}
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:]
+	}
+	_ = writeAtomic(s.Dir, "sigill-hook.log", tail)
 }
 
 // OldestPendingAge is how long the run's oldest undelivered artifact has waited.
